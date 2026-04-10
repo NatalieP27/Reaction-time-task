@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reaction Time Experiment</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; background-color: #f8f9fa; }
+        .screen { display: none; flex-direction: column; justify-content: center; align-items: center; height: 100vh; width: 100vw; }
+        #welcome-screen { display: flex; }
+        
+        .card { background: white; padding: 2.5rem; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); text-align: center; max-width: 400px; }
+        input { padding: 12px; font-size: 1rem; margin: 15px 0; border: 2px solid #e0e0e0; border-radius: 6px; width: 80%; outline: none; }
+        input:focus { border-color: #007bff; }
+        button { padding: 12px 24px; font-size: 1rem; background-color: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; transition: 0.2s; }
+        button:hover { background-color: #0056b3; }
+
+        #task-canvas { background-color: white; position: relative; cursor: crosshair; }
+        #target { width: 60px; height: 60px; background-color: #ff4757; border-radius: 50%; position: absolute; display: none; box-shadow: 0 0 15px rgba(255, 71, 87, 0.5); }
+
+        #results-screen { padding: 20px; overflow-y: auto; }
+        .chart-container { width: 80%; max-width: 800px; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+        #status-msg { margin-bottom: 10px; font-weight: bold; color: #555; }
+    </style>
+</head>
+<body>
+
+    <div id="welcome-screen" class="screen">
+        <div class="card">
+            <h1>Reaction Task</h1>
+            <p>Click the red circles as fast as you can. There are 10 trials.</p>
+            <input type="text" id="participant-id" placeholder="Enter Name or ID">
+            <button id="start-btn">Start Experiment</button>
+        </div>
+    </div>
+
+    <div id="task-canvas" class="screen">
+        <div id="target"></div>
+    </div>
+
+    <div id="results-screen" class="screen">
+        <div id="status-msg">Saving and fetching global data...</div>
+        <div class="chart-container">
+            <canvas id="rtChart"></canvas>
+        </div>
+        <br>
+        <button onclick="location.reload()">Try Again</button>
+    </div>
+
+    <script>
+        const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyyd3_lmhow_GQrlJwbmcm4Vvb1-F9g7EP4IJgZqfvFthq7ok7t2C_atgTO-2-rYLI/exec";
+        
+        let participantId = "";
+        let userTrials = [];
+        const maxTrials = 10;
+        let startTime = 0;
+
+        const screens = {
+            welcome: document.getElementById('welcome-screen'),
+            task: document.getElementById('task-canvas'),
+            results: document.getElementById('results-screen')
+        };
+
+        function showScreen(screenId) {
+            Object.values(screens).forEach(s => s.style.display = 'none');
+            screens[screenId].style.display = 'flex';
+        }
+
+        // --- EXPERIMENT LOGIC ---
+
+        document.getElementById('start-btn').addEventListener('click', () => {
+            participantId = document.getElementById('participant-id').value.trim() || 
+                           "User_" + Math.random().toString(36).substring(2, 8).toUpperCase();
+            showScreen('task');
+            runTrial();
+        });
+
+        function runTrial() {
+            const target = document.getElementById('target');
+            target.style.display = 'none';
+
+            if (userTrials.length >= maxTrials) {
+                finishExperiment();
+                return;
+            }
+
+            setTimeout(() => {
+                const padding = 80;
+                const x = Math.random() * (window.innerWidth - padding * 2) + padding;
+                const y = Math.random() * (window.innerHeight - padding * 2) + padding;
+                
+                target.style.left = `${x}px`;
+                target.style.top = `${y}px`;
+                target.style.display = 'block';
+                startTime = performance.now();
+            }, 600);
+        }
+
+        document.getElementById('target').addEventListener('mousedown', () => {
+            const rt = Math.round(performance.now() - startTime);
+            userTrials.push(rt);
+            runTrial();
+        });
+
+        // --- DATA & CHARTING ---
+
+        async function finishExperiment() {
+            showScreen('results');
+            const userAvg = userTrials.reduce((a, b) => a + b, 0) / userTrials.length;
+
+            try {
+                // 1. POST current trials to Google Sheets
+                for (const rt of userTrials) {
+                    await fetch(WEB_APP_URL, {
+                        method: 'POST',
+                        mode: 'no-cors',
+                        body: JSON.stringify({
+                            Participant_ID: participantId,
+                            Trial_Number: userTrials.indexOf(rt) + 1,
+                            Reaction_Time: rt
+                        })
+                    });
+                }
+
+                // 2. GET all historical data
+                const response = await fetch(WEB_APP_URL);
+                const historicalRTs = await response.json();
+                
+                document.getElementById('status-msg').innerText = `Your Average: ${Math.round(userAvg)}ms`;
+                renderChart(historicalRTs, userAvg);
+
+            } catch (err) {
+                console.error(err);
+                document.getElementById('status-msg').innerText = "Error syncing data. Displaying local results only.";
+                renderChart(userTrials, userAvg);
+            }
+        }
+
+        function renderChart(allData, userAvg) {
+            const ctx = document.getElementById('rtChart').getContext('2d');
+            
+            // Simple Histogram Binning (e.g., bins of 50ms)
+            const binSize = 50;
+            const bins = {};
+            allData.forEach(val => {
+                const bin = Math.floor(val / binSize) * binSize;
+                bins[bin] = (bins[bin] || 0) + 1;
+            });
+
+            const labels = Object.keys(bins).sort((a, b) => a - b);
+            const counts = labels.map(l => bins[l]);
+
+            new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: labels.map(l => `${l}ms`),
+                    datasets: [{
+                        label: 'Number of Participants',
+                        data: counts,
+                        backgroundColor: 'rgba(0, 123, 255, 0.5)',
+                        borderColor: '#007bff',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        title: { display: true, text: 'Global Reaction Time Distribution' },
+                        // Custom plugin to draw the vertical line for the user
+                        autocolors: false,
+                        annotation: { /* If using annotation plugin, but we'll use a simpler trick */ }
+                    },
+                    scales: {
+                        y: { beginAtZero: true }
+                    }
+                },
+                plugins: [{
+                    // Draw a vertical line for the user average
+                    afterDraw: (chart) => {
+                        const {ctx, scales: {x, y}} = chart;
+                        const xPos = x.getPixelForValue(labels.findIndex(l => userAvg < parseInt(l) + binSize));
+                        
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.lineWidth = 3;
+                        ctx.strokeStyle = '#ff4757';
+                        ctx.moveTo(xPos, y.top);
+                        ctx.lineTo(xPos, y.bottom);
+                        ctx.stroke();
+                        
+                        ctx.fillStyle = '#ff4757';
+                        ctx.textAlign = 'center';
+                        ctx.fillText('YOU', xPos, y.top - 5);
+                        ctx.restore();
+                    }
+                }]
+            });
+        }
+    </script>
+</body>
+</html>
